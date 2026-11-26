@@ -8,10 +8,12 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -334,4 +336,187 @@ class AuditLog(Base):
     entity: Mapped[str] = mapped_column(String(32))
     entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---------- 安装与调试工作台 ----------
+
+class SiteProject(Base):
+    """现场项目：接地检查为三条支路共用的前置条件。"""
+
+    __tablename__ = "site_projects"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_no: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    # 共用接地状态：pending|first_failed|passed|retest_failed
+    grounding_status: Mapped[str] = mapped_column(String(16), default="pending")
+    grounding_passed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    branches: Mapped[list["DcBranch"]] = relationship(back_populates="project")
+
+
+class DcBranch(Base):
+    """可独立隔离、分别接入逆变器输入的直流支路（G1/G2/G3）。"""
+
+    __tablename__ = "dc_branches"
+    __table_args__ = (UniqueConstraint("project_id", "branch_code", name="uq_branch_code"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("site_projects.id"))
+    branch_code: Mapped[str] = mapped_column(String(16), index=True)  # G1|G2|G3
+    min_modules: Mapped[int] = mapped_column(Integer, default=2)      # 每支至少两台
+    inverter_input: Mapped[str] = mapped_column(String(64), default="INV-IN")
+    # planned|installing|locked|ready|commissioning|accepted
+    status: Mapped[str] = mapped_column(String(16), default="planned", index=True)
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)      # 隔离锁定（如 G2 等待替换件）
+    lock_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    project: Mapped["SiteProject"] = relationship(back_populates="branches")
+    bindings: Mapped[list["InstallBinding"]] = relationship(back_populates="branch")
+
+
+class SiteModule(Base):
+    """现场模组：含固件型号 F2/F3 与到场状态（替换件次日到场）。"""
+
+    __tablename__ = "site_modules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("site_projects.id"))
+    serial_no: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    model: Mapped[str] = mapped_column(String(8), index=True)  # F2|F3
+    on_site: Mapped[bool] = mapped_column(Boolean, default=True)  # 替换件未到场时为 False
+    arrives_next_day: Mapped[bool] = mapped_column(Boolean, default=False)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InstallBinding(Base):
+    """安装扫码绑定：序列号 + 支路 + 槽位 + 线束 + 保护件；替换后旧绑定失效留痕、重新绑定实际位置。"""
+
+    __tablename__ = "install_bindings"
+    __table_args__ = (
+        # 仅对生效绑定限制：同一支路槽位同时只能有一个 active（superseded 历史可多条）
+        Index("uq_active_slot", "branch_id", "slot_no", unique=True,
+              postgresql_where=text("state = 'active'")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    branch_id: Mapped[int] = mapped_column(ForeignKey("dc_branches.id"))
+    module_id: Mapped[int | None] = mapped_column(ForeignKey("site_modules.id"), nullable=True)
+    module_serial: Mapped[str] = mapped_column(String(64))  # 冗余保存扫码序列号，便于留痕
+    module_model: Mapped[str] = mapped_column(String(8))
+    slot_no: Mapped[str] = mapped_column(String(32))
+    harness_no: Mapped[str] = mapped_column(String(64))    # 线束
+    protector_no: Mapped[str] = mapped_column(String(64))  # 保护件
+    installer_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    state: Mapped[str] = mapped_column(String(16), default="active")  # active|superseded
+    note: Mapped[str] = mapped_column(Text, default="")
+    bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    branch: Mapped["DcBranch"] = relationship(back_populates="bindings")
+
+
+class GroundingCheck(Base):
+    """共用接地检查记录：首测 / 复测历史。"""
+
+    __tablename__ = "grounding_checks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("site_projects.id"))
+    attempt: Mapped[str] = mapped_column(String(16))  # first|retest
+    passed: Mapped[bool] = mapped_column(Boolean)
+    resistance_ohm: Mapped[float] = mapped_column(Float, default=0.0)
+    engineer_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CommissionReceipt(Base):
+    """调试回执：绝缘 / 通讯 / 低功率 / 带载 四步；带载含阶梯读数与中止原因。
+    替换模组后受影响支路的回执失效（voided），须重做。"""
+
+    __tablename__ = "commission_receipts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    branch_id: Mapped[int] = mapped_column(ForeignKey("dc_branches.id"))
+    step: Mapped[str] = mapped_column(String(16))  # insulation|comm|low_power|load
+    result: Mapped[str] = mapped_column(String(16))  # passed|failed|aborted
+    is_rework: Mapped[bool] = mapped_column(Boolean, default=False)
+    engineer_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    readings: Mapped[dict] = mapped_column(JSON, default=dict)
+    abort_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    voided: Mapped[bool] = mapped_column(Boolean, default=False)
+    voided_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    ladder: Mapped[list["LoadLadderReading"]] = relationship(
+        back_populates="receipt", cascade="all, delete-orphan"
+    )
+
+
+class LoadLadderReading(Base):
+    """带载回执的各功率阶梯读数。"""
+
+    __tablename__ = "load_ladder_readings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("commission_receipts.id"))
+    step_no: Mapped[int] = mapped_column(Integer)
+    target_power_kw: Mapped[float] = mapped_column(Float)
+    measured_power_kw: Mapped[float] = mapped_column(Float)
+    voltage_v: Mapped[float] = mapped_column(Float, default=0.0)
+    current_a: Mapped[float] = mapped_column(Float, default=0.0)
+    temp_c: Mapped[float] = mapped_column(Float, default=0.0)
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    receipt: Mapped["CommissionReceipt"] = relationship(back_populates="ladder")
+
+
+class BranchAcceptance(Base):
+    """业主按已验收支路签收；各支路独立，退回 G1 不撤销 G3 已生效验收。"""
+
+    __tablename__ = "branch_acceptances"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    branch_id: Mapped[int] = mapped_column(ForeignKey("dc_branches.id"))
+    status: Mapped[str] = mapped_column(String(16), default="accepted")  # accepted|revoked
+    accepted_capacity: Mapped[int] = mapped_column(Integer)  # 签收时合格 F3 数量快照
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    note: Mapped[str] = mapped_column(Text, default="")
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class PowerEvent(Base):
+    """停送电记录：用于统计两种安排的停送电次数。"""
+
+    __tablename__ = "power_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("site_projects.id"))
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("dc_branches.id"), nullable=True)
+    kind: Mapped[str] = mapped_column(String(16))  # power_on|power_off
+    operator_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SiteNotification(Base):
+    """现场通知：区分全场通知与单支路通知（通知范围）。"""
+
+    __tablename__ = "site_notifications"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("site_projects.id"))
+    scope: Mapped[str] = mapped_column(String(16))  # site_wide|branch
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("dc_branches.id"), nullable=True)
+    audience: Mapped[str] = mapped_column(String(128), default="现场/业主/见证方")
+    message: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

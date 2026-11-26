@@ -11,6 +11,7 @@ const routes = [
   { path: '/warehouse', component: () => import('./views/Warehouse.vue'), title: '仓库拣货与核对' },
   { path: '/downstream', component: () => import('./views/Downstream.vue'), title: '下游签收端' },
   { path: '/scenario', component: () => import('./views/Scenario.vue'), title: 'L-7 策略对比场景' },
+  { path: '/installation', component: () => import('./views/Installation.vue'), title: '安装与调试工作台' },
   { path: '/audit', component: () => import('./views/Audit.vue'), title: '全链路审计日志' },
 ]
 

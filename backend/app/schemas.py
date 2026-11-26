@@ -152,3 +152,118 @@ class WeighIn(BaseModel):
 class CloseBatchIn(BaseModel):
     batch_no: str
     explanation: str | None = None
+
+
+# ---------- 安装与调试工作台 ----------
+class ProjectIn(BaseModel):
+    project_no: str
+    name: str
+    note: str = ""
+
+
+class BranchIn(BaseModel):
+    project_no: str
+    branch_code: str
+    min_modules: int = 2
+    inverter_input: str = "INV-IN"
+
+
+class SiteModuleIn(BaseModel):
+    project_no: str
+    serial_no: str
+    model: str = Field(description="F2|F3")
+    on_site: bool = True
+    arrives_next_day: bool = False
+    note: str = ""
+
+
+class ModuleArrivedIn(BaseModel):
+    serial_no: str
+
+
+class BindingIn(BaseModel):
+    project_no: str
+    branch_code: str
+    module_serial: str
+    slot_no: str
+    harness_no: str
+    protector_no: str
+    note: str = ""
+
+
+class BranchRefIn(BaseModel):
+    project_no: str
+    branch_code: str
+
+
+class BranchLockIn(BaseModel):
+    project_no: str
+    branch_code: str
+    locked: bool
+    reason: str = ""
+
+
+class ReplaceModuleIn(BaseModel):
+    project_no: str
+    branch_code: str
+    old_serial: str
+    new_serial: str
+    slot_no: str
+    harness_no: str
+    protector_no: str
+
+
+class GroundingIn(BaseModel):
+    project_no: str
+    attempt: str = Field(description="first|retest")
+    passed: bool
+    resistance_ohm: float = 0.0
+    note: str = ""
+
+
+class PowerEventIn(BaseModel):
+    project_no: str
+    branch_code: str
+    kind: str = Field(description="power_on|power_off")
+    reason: str = ""
+
+
+class LadderReadingIn(BaseModel):
+    step_no: int
+    target_power_kw: float
+    measured_power_kw: float
+    voltage_v: float = 0.0
+    current_a: float = 0.0
+    temp_c: float = 0.0
+    ok: bool = True
+
+
+class ReceiptIn(BaseModel):
+    project_no: str
+    branch_code: str
+    step: str = Field(description="insulation|comm|low_power|load")
+    result: str = Field(description="passed|failed|aborted")
+    readings: dict = {}
+    abort_reason: str | None = None
+    ladder: list[LadderReadingIn] = []
+    is_rework: bool = False
+
+
+class AcceptanceIn(BaseModel):
+    project_no: str
+    branch_code: str
+    note: str = ""
+
+
+class RevokeAcceptanceIn(BaseModel):
+    project_no: str
+    branch_code: str
+    reason: str
+
+
+class NotifyIn(BaseModel):
+    project_no: str
+    scope: str = Field(description="site_wide|branch")
+    branch_code: str | None = None
+    audience: str = "现场/业主/见证方"
+    message: str

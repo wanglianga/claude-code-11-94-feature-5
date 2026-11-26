@@ -1,4 +1,4 @@
-"""初始化种子数据：角色账号、检测设备、样例批次 L-7（P-1~P-4）。"""
+"""初始化种子数据：角色账号、检测设备、样例批次 L-7（P-1~P-4）、安装调试现场 SITE-01（G1/G2/G3）。"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -7,7 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import models
-from .enums import PackStatus
+from .enums import (
+    BindingState,
+    BranchStatus,
+    PackStatus,
+)
 from .services import receiving, safety
 from .services.errors import BusinessRuleError
 
@@ -19,7 +23,20 @@ SEED_USERS = [
     ("u_warehouse", "孙仓储", "warehouse", "仓储班"),
     ("u_downstream", "周买家", "downstream", "华东储能公司"),
     ("u_admin", "管理员", "admin", "中心管理组"),
+    ("u_installer", "郑安装", "installer", "现场安装队"),
+    ("u_engineer", "冯调试", "engineer", "调试工程组"),
+    ("u_owner", "蒋业主", "owner", "业主代表组"),
 ]
+
+# SITE-01 现场接线：G1 两台 F3；G2 一台 F2 + 一台 F3（F2 待次日 F3 替换）；G3 三台 F3。
+SITE_NO = "SITE-01"
+SITE_BRANCHES = {
+    "G1": [("F3-G1-01", "F3", True), ("F3-G1-02", "F3", True)],
+    "G2": [("F2-G2-01", "F2", True), ("F3-G2-02", "F3", True)],
+    "G3": [("F3-G3-01", "F3", True), ("F3-G3-02", "F3", True), ("F3-G3-03", "F3", True)],
+}
+# 替换 G2 中 F2 的 F3 模组，次日到场
+REPLACEMENT_MODULE = ("F3-RPL-01", "F3")
 
 
 def seed(db: Session) -> dict:
@@ -49,16 +66,26 @@ def seed(db: Session) -> dict:
         created["devices"] += 1
     db.flush()
 
-    if db.scalar(select(models.Batch).where(models.Batch.batch_no == "L-7")):
-        db.commit()
-        created["batch"] = "L-7 已存在，跳过场景播种"
-        return created
+    if not db.scalar(select(models.Batch).where(models.Batch.batch_no == "L-7")):
+        created["batch"] = _seed_l7(db, user_map, dev_ok)
+    else:
+        created["batch"] = "L-7 已存在，跳过"
 
+    if not db.scalar(select(models.SiteProject).where(models.SiteProject.project_no == SITE_NO)):
+        created["site"] = _seed_site(db, user_map)
+    else:
+        created["site"] = f"{SITE_NO} 已存在，跳过"
+
+    db.commit()
+    return created
+
+
+def _seed_l7(db: Session, user_map: dict[str, models.User], dev_ok: models.Device) -> str:
     receiver = user_map["u_receiver"]
     common = dict(batch_no="L-7", oem="远景车企", source_vehicle="车辆 VIN-L7-2026",
                   scan_payload="scanner-v1")
     # P-1：碰撞记录且未复检
-    p1, _, _ = receiving.receive_pack(
+    receiving.receive_pack(
         db, user=receiver, serial_no="P-1",
         quarantine_slot="Q-A-01", responsible_team="收货一班",
         events=[{"event_type": "collision", "description": "运输途中右侧碰撞",
@@ -83,8 +110,45 @@ def seed(db: Session) -> dict:
         )
         db.add(rec)
         pack.status = PackStatus.pending_approval.value
-    db.commit()
+    db.flush()
+    return "L-7"
 
-    created["batch"] = "L-7"
-    created["packs"] = ["P-1", "P-2", "P-3", "P-4"]
-    return created
+
+def _seed_site(db: Session, user_map: dict[str, models.User]) -> str:
+    """播种 SITE-01：G1/G2/G3 接线、F2 待替换、F3 替换件次日到场；不预设接地结论与调试结果。"""
+    installer = user_map["u_installer"]
+    project = models.SiteProject(
+        project_no=SITE_NO, name="储能电站直流侧安装调试项目",
+        note="三条独立直流支路，接地检查共用；G2 含一台 F2 待次日 F3 替换。",
+    )
+    db.add(project)
+    db.flush()
+
+    for branch_code, modules in SITE_BRANCHES.items():
+        branch = models.DcBranch(
+            project_id=project.id, branch_code=branch_code, min_modules=2,
+            inverter_input=f"INV-{branch_code}",
+            status=BranchStatus.installing.value,
+        )
+        db.add(branch)
+        db.flush()
+        for idx, (serial, model, on_site) in enumerate(modules, start=1):
+            site_module = models.SiteModule(
+                project_id=project.id, serial_no=serial, model=model, on_site=on_site)
+            db.add(site_module)
+            db.flush()
+            db.add(models.InstallBinding(
+                branch_id=branch.id, module_id=site_module.id, module_serial=serial,
+                module_model=model, slot_no=f"{branch_code}-S{idx}",
+                harness_no=f"H-{branch_code}-{idx}", protector_no=f"PR-{branch_code}-{idx}",
+                installer_id=installer.id, state=BindingState.active.value,
+            ))
+        db.flush()
+
+    # 替换 G2 中 F2 的 F3 模组：次日到场（on_site=False）
+    rpl_serial, rpl_model = REPLACEMENT_MODULE
+    db.add(models.SiteModule(
+        project_id=project.id, serial_no=rpl_serial, model=rpl_model,
+        on_site=False, arrives_next_day=True, note="替换 G2 中 F2 的 F3，次日到场"))
+    db.flush()
+    return SITE_NO

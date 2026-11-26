@@ -142,3 +142,85 @@ def quarantine_out(db: Session, q: models.QuarantineRecord) -> dict:
     return {"id": q.id, "batch_id": q.batch_id, "pack_serial": pack.serial_no if pack else None,
             "scope": q.scope, "reason": q.reason, "released": q.released,
             "release_note": q.release_note, "created_at": _dt(q.created_at)}
+
+
+# ---------- 安装与调试工作台 ----------
+
+def site_module_out(m: models.SiteModule) -> dict:
+    return {"id": m.id, "project_id": m.project_id, "serial_no": m.serial_no, "model": m.model,
+            "on_site": m.on_site, "arrives_next_day": m.arrives_next_day,
+            "note": m.note, "created_at": _dt(m.created_at)}
+
+
+def binding_out(b: models.InstallBinding) -> dict:
+    return {"id": b.id, "branch_id": b.branch_id, "module_serial": b.module_serial,
+            "module_model": b.module_model, "slot_no": b.slot_no, "harness_no": b.harness_no,
+            "protector_no": b.protector_no, "state": b.state, "note": b.note,
+            "bound_at": _dt(b.bound_at), "superseded_at": _dt(b.superseded_at)}
+
+
+def grounding_out(g: models.GroundingCheck) -> dict:
+    return {"id": g.id, "project_id": g.project_id, "attempt": g.attempt, "passed": g.passed,
+            "resistance_ohm": g.resistance_ohm, "note": g.note, "created_at": _dt(g.created_at)}
+
+
+def ladder_out(r: models.LoadLadderReading) -> dict:
+    return {"id": r.id, "step_no": r.step_no, "target_power_kw": r.target_power_kw,
+            "measured_power_kw": r.measured_power_kw, "voltage_v": r.voltage_v,
+            "current_a": r.current_a, "temp_c": r.temp_c, "ok": r.ok}
+
+
+def commission_receipt_out(r: models.CommissionReceipt) -> dict:
+    return {
+        "id": r.id, "branch_id": r.branch_id, "step": r.step, "result": r.result,
+        "is_rework": r.is_rework, "readings": r.readings, "abort_reason": r.abort_reason,
+        "voided": r.voided, "voided_reason": r.voided_reason,
+        "engineer_id": r.engineer_id, "created_at": _dt(r.created_at),
+        "ladder": [ladder_out(x) for x in sorted(r.ladder, key=lambda x: x.step_no)],
+    }
+
+
+def acceptance_out(a: models.BranchAcceptance) -> dict:
+    return {"id": a.id, "branch_id": a.branch_id, "status": a.status,
+            "accepted_capacity": a.accepted_capacity, "owner_id": a.owner_id,
+            "note": a.note, "accepted_at": _dt(a.accepted_at),
+            "revoked_at": _dt(a.revoked_at), "revoke_reason": a.revoke_reason}
+
+
+def power_event_out(e: models.PowerEvent) -> dict:
+    return {"id": e.id, "project_id": e.project_id, "branch_id": e.branch_id,
+            "kind": e.kind, "reason": e.reason, "created_at": _dt(e.created_at)}
+
+
+def site_notification_out(n: models.SiteNotification) -> dict:
+    return {"id": n.id, "project_id": n.project_id, "scope": n.scope,
+            "branch_id": n.branch_id, "audience": n.audience, "message": n.message,
+            "created_at": _dt(n.created_at)}
+
+
+def branch_full_out(db: Session, b: models.DcBranch) -> dict:
+    from .services.installation import active_bindings, active_f3_count, run_blockers, active_acceptance
+    acceptance = active_acceptance(db, b)
+    return {
+        "id": b.id, "project_id": b.project_id, "branch_code": b.branch_code,
+        "min_modules": b.min_modules, "inverter_input": b.inverter_input,
+        "status": b.status, "locked": b.locked, "lock_reason": b.lock_reason,
+        "f3_count": active_f3_count(db, b),
+        "run_blockers": run_blockers(db, b),
+        "bindings": [binding_out(x) for x in active_bindings(db, b)],
+        "accepted": bool(acceptance),
+        "accepted_capacity": acceptance.accepted_capacity if acceptance else 0,
+        "created_at": _dt(b.created_at),
+    }
+
+
+def project_out(db: Session, p: models.SiteProject) -> dict:
+    return {
+        "id": p.id, "project_no": p.project_no, "name": p.name,
+        "grounding_status": p.grounding_status,
+        "grounding_passed": p.grounding_status == "passed",
+        "grounding_passed_at": _dt(p.grounding_passed_at),
+        "note": p.note, "created_at": _dt(p.created_at),
+        "branches": [branch_full_out(db, b)
+                     for b in sorted(p.branches, key=lambda x: x.branch_code)],
+    }
